@@ -220,6 +220,8 @@ app.use('/v1/alarm', alarmRoutes);
 // Everything else under /v1 requires a developer API key
 // public: a developer with no key still needs to know whether we are alive
 app.use('/v1/status', statusRoutes);
+// Maintenance routes carry their own key and sit outside the customer API gate.
+app.use('/v1/admin', require('./routes/admin'));
 app.use('/v1', apiKeyAuth);
 app.use('/v1', require('./middleware/rateLimit'));
 app.use('/v1/status', immutableCache);
