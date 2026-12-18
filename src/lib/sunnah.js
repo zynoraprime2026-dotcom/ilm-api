@@ -13,8 +13,25 @@ function key() {
   return String(process.env.SUNNAH_API_KEY || '').trim();
 }
 
+// The credential lives on the Ilm Daily project, not here, so this API can borrow it through
+// that project's guarded proxy instead of asking for the same value twice. Direct mode stays
+// the default; proxy mode only engages when SUNNAH_PROXY_URL is set.
+function proxyUrl() {
+  return String(process.env.SUNNAH_PROXY_URL || '').trim();
+}
+
+function proxyKey() {
+  return String(process.env.SUNNAH_PROXY_KEY || '').trim();
+}
+
 function configured() {
-  return key().length > 0;
+  return key().length > 0 || proxyUrl().length > 0;
+}
+
+function mode() {
+  if (key().length > 0) return 'direct';
+  if (proxyUrl().length > 0) return 'proxy';
+  return 'none';
 }
 
 function extractNarrator(text) {
@@ -40,24 +57,40 @@ async function getHadith(opts) {
   if (!COLLECTIONS.includes(collection)) return { error: 'collection not on sunnah.com: ' + collection };
   if (!Number.isFinite(book) || book <= 0) return { error: 'no book number' };
   if (!number) return { error: 'no hadith number' };
-  if (!configured()) return { error: 'SUNNAH_API_KEY is not set' };
+  if (!configured()) return { error: 'sunnah.com access is not configured' };
 
-  const url = BASE + '/collections/' + collection + '/books/' + book + '/hadiths/' + encodeURIComponent(number);
+  const viaProxy = mode() === 'proxy';
+  const url = viaProxy
+    ? proxyUrl() + '?collection=' + encodeURIComponent(collection) + '&book=' + encodeURIComponent(book) + '&number=' + encodeURIComponent(number)
+    : BASE + '/collections/' + collection + '/books/' + book + '/hadiths/' + encodeURIComponent(number);
   const doFetch = opts.fetchImpl || fetch;
   let res;
   try {
-    res = await doFetch(url, { headers: { 'X-API-Key': key(), Accept: 'application/json' } });
+    res = await doFetch(url, {
+      headers: viaProxy
+        ? { 'x-proxy-key': proxyKey(), Accept: 'application/json' }
+        : { 'X-API-Key': key(), Accept: 'application/json' }
+    });
   } catch (e) {
     return { error: 'network: ' + String((e && e.message) || e).slice(0, 120) };
   }
-  if (res.status === 401 || res.status === 403) return { error: 'sunnah.com rejected the key (' + res.status + ')' };
+  if (res.status === 401 || res.status === 403) return { error: 'sunnah.com rejected the credential (' + res.status + ')' };
+  if (res.status === 429) return { error: 'sunnah.com rate limit reached' };
   if (res.status === 404) return { error: 'not found on sunnah.com' };
+  if (res.status === 503) return { error: 'sunnah.com access is not configured' };
   if (!res.ok) return { error: 'sunnah.com answered ' + res.status };
   let payload;
   try { payload = await res.json(); } catch (e) { return { error: 'unreadable response' }; }
+  // The proxy answers in its own small shape ({narrator, body}); sunnah.com answers with
+  // {data:[{hadith:[...]}]}. Accept either rather than making the caller know which is in play.
+  if (payload && typeof payload.body === 'string') {
+    const text = payload.body.trim();
+    if (!text) return { error: 'no English body in the response' };
+    return { body: text, narrator: payload.narrator || extractNarrator(text) };
+  }
   const body = englishBody(payload);
   if (!body) return { error: 'no English body in the response' };
   return { body, narrator: extractNarrator(body) };
 }
 
-module.exports = { BASE, COLLECTIONS, configured, extractNarrator, englishBody, getHadith };
+module.exports = { BASE, COLLECTIONS, configured, mode, extractNarrator, englishBody, getHadith };

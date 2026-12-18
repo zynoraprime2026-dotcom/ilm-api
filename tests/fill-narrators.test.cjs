@@ -50,7 +50,7 @@ function fakeDb(rows, opts = {}) {
   delete process.env.SUNNAH_API_KEY;
   ok('no key means not configured', sunnah.configured() === false);
   const noKey = await sunnah.getHadith({ collection: 'bukhari', book: 1, number: '1' });
-  ok('no key is reported, not thrown', /SUNNAH_API_KEY is not set/.test(noKey.error || ''), noKey);
+  ok('no key is reported, not thrown', /not configured/.test(noKey.error || ''), noKey);
 
   process.env.SUNNAH_API_KEY = 'test-key';
   ok('a key means configured', sunnah.configured() === true);
@@ -62,6 +62,7 @@ function fakeDb(rows, opts = {}) {
     return fakeRes(200, { data: [{ hadith: [{ lang: 'en', body: 'Narrated Ibn Umar: The Prophet said...' }] }] });
   };
   const found = await sunnah.getHadith({ collection: 'bukhari', book: 2, number: '7', fetchImpl: okFetch });
+  ok('direct mode is the default', sunnah.mode() === 'direct', sunnah.mode());
   ok('the request carries the key', seenHeaders['X-API-Key'] === 'test-key', seenHeaders);
   ok('the URL names collection, book and number', /\/collections\/bukhari\/books\/2\/hadiths\/7$/.test(seenUrl), seenUrl);
   ok('the narrator comes back', found.narrator === 'Ibn Umar', found);
@@ -69,13 +70,32 @@ function fakeDb(rows, opts = {}) {
   const notFound = await sunnah.getHadith({ collection: 'bukhari', book: 2, number: '9', fetchImpl: async () => fakeRes(404, {}) });
   ok('a 404 is named', /not found/.test(notFound.error || ''), notFound);
   const rejected = await sunnah.getHadith({ collection: 'bukhari', book: 2, number: '9', fetchImpl: async () => fakeRes(403, {}) });
-  ok('a rejected key is named', /rejected the key/.test(rejected.error || ''), rejected);
+  ok('a rejected credential is named', /rejected the credential/.test(rejected.error || ''), rejected);
   const noBody = await sunnah.getHadith({ collection: 'bukhari', book: 2, number: '9', fetchImpl: async () => fakeRes(200, { data: [{ hadith: [] }] }) });
   ok('an empty body is named', /no English body/.test(noBody.error || ''), noBody);
   const badCollection = await sunnah.getHadith({ collection: 'madeup', book: 1, number: '1', fetchImpl: okFetch });
   ok('a collection sunnah.com does not publish is refused locally', /not on sunnah.com/.test(badCollection.error || ''), badCollection);
   const noBook = await sunnah.getHadith({ collection: 'bukhari', book: null, number: '1', fetchImpl: okFetch });
   ok('a row without a book number is refused', /no book number/.test(noBook.error || ''), noBook);
+
+  // ---- borrowing the credential from Ilm Daily's guarded proxy ----
+  delete process.env.SUNNAH_API_KEY;
+  process.env.SUNNAH_PROXY_URL = 'https://ilm-daily.example/api/sunnah';
+  process.env.SUNNAH_PROXY_KEY = 'proxy-secret';
+  ok('a proxy alone counts as configured', sunnah.configured() === true);
+  ok('proxy mode is reported', sunnah.mode() === 'proxy', sunnah.mode());
+  let proxyCall = null;
+  const viaProxy = await sunnah.getHadith({
+    collection: 'muslim', book: 3, number: '42',
+    fetchImpl: async (url, opts) => { proxyCall = { url, headers: opts.headers }; return fakeRes(200, { narrator: 'Abu Hurairah', body: 'Narrated Abu Hurairah: ...' }); }
+  });
+  ok('the proxy is called with the reference in the query', /ilm-daily\.example\/api\/sunnah\?collection=muslim&book=3&number=42$/.test(proxyCall.url), proxyCall.url);
+  ok('the proxy carries its own credential, not the sunnah one', proxyCall.headers['x-proxy-key'] === 'proxy-secret' && !proxyCall.headers['X-API-Key'], proxyCall.headers);
+  ok('the narrator comes back through the proxy', viaProxy.narrator === 'Abu Hurairah', viaProxy);
+  const rateLimited = await sunnah.getHadith({ collection: 'muslim', book: 3, number: '42', fetchImpl: async () => fakeRes(429, {}) });
+  ok('a rate limit is named', /rate limit/.test(rateLimited.error || ''), rateLimited);
+  delete process.env.SUNNAH_PROXY_URL;
+  delete process.env.SUNNAH_PROXY_KEY;
 
   // ---- the repair itself ----
   const rows = [
@@ -114,7 +134,7 @@ function fakeDb(rows, opts = {}) {
     sunnah: { configured: () => false, getHadith: async () => ({}) },
     pause: async () => {}
   });
-  ok('without the key the repair refuses to pretend', unconfigured.status === 503 && /SUNNAH_API_KEY/.test(unconfigured.error), unconfigured);
+  ok('without the key the repair refuses to pretend', unconfigured.status === 503 && /not configured/.test(unconfigured.error), unconfigured);
 
   const sqlSeen = await (async () => {
     const d = fakeDb([]);

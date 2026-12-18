@@ -29,11 +29,11 @@ async function fillNarrators(opts = {}) {
   const pause = opts.pause || ((ms) => new Promise((r) => setTimeout(r, ms)));
 
   if (!sunnah.configured()) {
-    return { ok: false, status: 503, error: 'SUNNAH_API_KEY is not set on this deployment' };
+    return { ok: false, status: 503, error: 'sunnah.com access is not configured on this deployment' };
   }
 
   const rows = (await db.query(GAP_SQL, [limit])).rows || [];
-  const out = { ok: true, dry, limit, scanned: rows.length, filled: 0, unmatched: 0, errors: [], samples: [] };
+  const out = { ok: true, dry, limit, source: typeof sunnah.mode === 'function' ? sunnah.mode() : 'direct', scanned: rows.length, filled: 0, unmatched: 0, errors: [], samples: [] };
 
   for (const row of rows) {
     const found = await sunnah.getHadith({
